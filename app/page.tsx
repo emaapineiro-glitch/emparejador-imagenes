@@ -139,6 +139,51 @@ function calcularScorePar(
   return { ticket, score: scoreFecha + sc, razonFecha, razonContenido, diasDiferencia: dias };
 }
 
+// ── Detección de duplicados ──────────────────────────────────────────────────
+
+async function hashFile(file: File): Promise<string> {
+  const buf = await file.arrayBuffer();
+  const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+  return Array.from(new Uint8Array(hashBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface DuplicadoGrupo {
+  hash: string;
+  archivos: ImageFile[];
+  tipo: 'receta' | 'ticket';
+}
+
+async function detectarDuplicados(
+  recetas: ImageFile[],
+  tickets: ImageFile[]
+): Promise<{ unicos: { recetas: ImageFile[]; tickets: ImageFile[] }; duplicados: DuplicadoGrupo[] }> {
+  const duplicados: DuplicadoGrupo[] = [];
+
+  const procesarGrupo = async (files: ImageFile[], tipo: 'receta' | 'ticket') => {
+    const hashMap = new Map<string, ImageFile[]>();
+    for (const f of files) {
+      const h = await hashFile(f.file);
+      if (!hashMap.has(h)) hashMap.set(h, []);
+      hashMap.get(h)!.push(f);
+    }
+    const unicos: ImageFile[] = [];
+    for (const [hash, grupo] of hashMap) {
+      if (grupo.length > 1) {
+        duplicados.push({ hash, archivos: grupo, tipo });
+        unicos.push(grupo[0]); // conservar solo el primero para procesar
+      } else {
+        unicos.push(grupo[0]);
+      }
+    }
+    return unicos;
+  };
+
+  const recetasUnicas = await procesarGrupo(recetas, 'receta');
+  const ticketsUnicos = await procesarGrupo(tickets, 'ticket');
+
+  return { unicos: { recetas: recetasUnicas, tickets: ticketsUnicos }, duplicados };
+}
+
 // ── Algoritmo principal: 1 receta → N tickets ────────────────────────────────
 // Reglas:
 //  - Un ticket solo puede pertenecer a UNA receta (se lo lleva la que tenga mayor score con él)
@@ -244,6 +289,7 @@ export default function Home() {
   const [grupos, setGrupos]       = useState<Grupo[]>([]);
   const [sinParR, setSinParR]     = useState<ProcessedImage[]>([]);
   const [sinParT, setSinParT]     = useState<ProcessedImage[]>([]);
+  const [duplicados, setDuplicados] = useState<DuplicadoGrupo[]>([]);
   const [processing, setProcessing] = useState(false);
   const [status, setStatus]       = useState('');
   const [done, setDone]           = useState(false);
@@ -295,13 +341,17 @@ export default function Home() {
 
   const procesarYEmparejar = async () => {
     if (recetas.length === 0 || tickets.length === 0) return;
-    setProcessing(true); setDone(false); setGrupos([]); setSinParR([]); setSinParT([]);
+    setProcessing(true); setDone(false); setGrupos([]); setSinParR([]); setSinParT([]); setDuplicados([]);
 
-    setStatus(`Analizando ${recetas.length} receta(s) con IA...`);
-    const procRecetas = await Promise.all(recetas.map(r => analyzeImage(r, 'receta')));
+    setStatus('Detectando archivos duplicados...');
+    const { unicos, duplicados: dups } = await detectarDuplicados(recetas, tickets);
+    setDuplicados(dups);
 
-    setStatus(`Analizando ${tickets.length} ticket(s) con IA...`);
-    const procTickets = await Promise.all(tickets.map(t => analyzeImage(t, 'ticket')));
+    setStatus(`Analizando ${unicos.recetas.length} receta(s) con IA...`);
+    const procRecetas = await Promise.all(unicos.recetas.map(r => analyzeImage(r, 'receta')));
+
+    setStatus(`Analizando ${unicos.tickets.length} ticket(s) con IA...`);
+    const procTickets = await Promise.all(unicos.tickets.map(t => analyzeImage(t, 'ticket')));
 
     setStatus('Calculando emparejamiento óptimo...');
     const { grupos: g, sinParRecetas, sinParTickets } = emparejar(procRecetas, procTickets);
@@ -310,7 +360,7 @@ export default function Home() {
     setProcessing(false); setDone(true);
   };
 
-  const reset = () => { setRecetas([]); setTickets([]); setGrupos([]); setSinParR([]); setSinParT([]); setDone(false); };
+  const reset = () => { setRecetas([]); setTickets([]); setGrupos([]); setSinParR([]); setSinParT([]); setDuplicados([]); setDone(false); };
 
   const descargarZip = async () => {
     const JSZip = (await import('jszip')).default;
@@ -361,6 +411,17 @@ export default function Home() {
           const prefix = doc.tipo === 'receta' ? 'Receta' : 'Ticket';
           zip.file(`Sin_par/${prefix}_sin_par_${String(i + 1).padStart(2, '0')}.${ext(original.file)}`, buf);
         }
+      }
+    }
+
+    // Duplicados
+    for (let di = 0; di < duplicados.length; di++) {
+      const dup = duplicados[di];
+      const prefix = dup.tipo === 'receta' ? 'Receta' : 'Ticket';
+      for (let fi = 0; fi < dup.archivos.length; fi++) {
+        const f = dup.archivos[fi];
+        const buf = await fileToArrayBuffer(f.file);
+        zip.file(`Duplicados/${prefix}_dup_${String(di + 1).padStart(2, '0')}_copia${fi + 1}.${ext(f.file)}`, buf);
       }
     }
 
@@ -487,6 +548,11 @@ export default function Home() {
                     ⚠️ {sinParR.length + sinParT.length} sin par
                   </span>
                 )}
+                {duplicados.length > 0 && (
+                  <span className="bg-purple-600/30 text-purple-300 px-3 py-1 rounded-full">
+                    🔁 {duplicados.reduce((s, d) => s + d.archivos.length, 0)} duplicados
+                  </span>
+                )}
               </div>
               <div className="flex gap-2">
                 <button onClick={descargarZip} className="bg-emerald-600 hover:bg-emerald-500 transition-colors px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2">
@@ -548,6 +614,36 @@ export default function Home() {
             </div>
 
             {/* Sin par */}
+            {/* Duplicados */}
+            {duplicados.length > 0 && (
+              <div className="mt-8">
+                <h3 className="text-lg font-semibold text-purple-400 mb-3 flex items-center gap-2">
+                  <span>🔁</span> Archivos duplicados ({duplicados.reduce((s, d) => s + d.archivos.length, 0)})
+                  <span className="text-xs font-normal text-slate-400 ml-1">— guardados en carpeta &quot;Duplicados&quot; del ZIP</span>
+                </h3>
+                <div className="space-y-3">
+                  {duplicados.map((dup, di) => (
+                    <div key={di} className="bg-slate-800 rounded-xl p-3 border border-purple-500/30">
+                      <p className="text-xs text-purple-400 font-semibold mb-2">
+                        {dup.tipo === 'receta' ? '🏥 Receta' : '🧾 Ticket'} duplicado #{di + 1} — {dup.archivos.length} copias idénticas
+                      </p>
+                      <div className="flex gap-2 flex-wrap">
+                        {dup.archivos.map((f, fi) => (
+                          <div key={fi} className="text-center">
+                            {f.preview
+                              ? <img src={f.preview} alt={f.name} className="w-20 h-16 object-cover rounded-lg mb-1" /> // eslint-disable-line @next/next/no-img-element
+                              : <div className="w-20 h-16 bg-slate-700 rounded-lg flex items-center justify-center mb-1"><span className="text-2xl">📄</span></div>
+                            }
+                            <p className="text-xs text-slate-400 truncate w-20">{f.name}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {(sinParR.length > 0 || sinParT.length > 0) && (
               <div className="mt-8">
                 <h3 className="text-lg font-semibold text-amber-400 mb-3 flex items-center gap-2">
