@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useCallback } from 'react';
-import { FileImage, Link2, CheckCircle, Loader2, Upload, AlertCircle, Calendar, Package, Receipt } from 'lucide-react';
+import { FileImage, Link2, CheckCircle, Loader2, Upload, AlertCircle, Calendar, Package, Receipt, FolderDown } from 'lucide-react';
 
 // ── Tipos ────────────────────────────────────────────────────────────────────
 
@@ -312,6 +312,65 @@ export default function Home() {
 
   const reset = () => { setRecetas([]); setTickets([]); setGrupos([]); setSinParR([]); setSinParT([]); setDone(false); };
 
+  const descargarZip = async () => {
+    const JSZip = (await import('jszip')).default;
+    const zip = new JSZip();
+
+    const sanitize = (s: string) => s.replace(/[^a-zA-Z0-9áéíóúñÁÉÍÓÚÑ\-_. ]/g, '').trim().slice(0, 40);
+
+    const fileToArrayBuffer = (file: File): Promise<ArrayBuffer> =>
+      new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result as ArrayBuffer); r.onerror = rej; r.readAsArrayBuffer(file); });
+
+    const ext = (f: File) => f.name.includes('.') ? f.name.split('.').pop() : 'jpg';
+
+    for (let gi = 0; gi < grupos.length; gi++) {
+      const grupo = grupos[gi];
+      const num = String(gi + 1).padStart(2, '0');
+      const descripcion = sanitize(grupo.receta.analisis?.items?.[0] || grupo.receta.analisis?.descripcion || 'receta');
+      const fecha = grupo.receta.analisis?.fechaTexto ? sanitize(grupo.receta.analisis.fechaTexto) : '';
+      const carpeta = `Receta_${num}${descripcion ? ' - ' + descripcion : ''}${fecha ? ' - ' + fecha : ''}/`;
+
+      // Receta
+      const recetaFile = recetas.find(r => r.name === grupo.receta.name);
+      if (recetaFile) {
+        const buf = await fileToArrayBuffer(recetaFile.file);
+        zip.file(`${carpeta}Receta_${num}.${ext(recetaFile.file)}`, buf);
+      }
+
+      // Tickets
+      for (let ti = 0; ti < grupo.tickets.length; ti++) {
+        const tm = grupo.tickets[ti];
+        const tNum = String(ti + 1).padStart(2, '0');
+        const ticketFile = tickets.find(t => t.name === tm.ticket.name);
+        if (ticketFile) {
+          const buf = await fileToArrayBuffer(ticketFile.file);
+          zip.file(`${carpeta}Ticket_${num}-${tNum}.${ext(ticketFile.file)}`, buf);
+        }
+      }
+    }
+
+    // Sin par
+    const sinParTodos = [...sinParR, ...sinParT];
+    if (sinParTodos.length > 0) {
+      for (let i = 0; i < sinParTodos.length; i++) {
+        const doc = sinParTodos[i];
+        const allFiles = [...recetas, ...tickets];
+        const original = allFiles.find(f => f.name === doc.name);
+        if (original) {
+          const buf = await fileToArrayBuffer(original.file);
+          const prefix = doc.tipo === 'receta' ? 'Receta' : 'Ticket';
+          zip.file(`Sin_par/${prefix}_sin_par_${String(i + 1).padStart(2, '0')}.${ext(original.file)}`, buf);
+        }
+      }
+    }
+
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'emparejamiento.zip'; a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const totalEmparejados = grupos.reduce((s, g) => s + g.tickets.length, 0);
 
   return (
@@ -429,9 +488,14 @@ export default function Home() {
                   </span>
                 )}
               </div>
-              <button onClick={reset} className="bg-slate-700 hover:bg-slate-600 transition-colors px-4 py-2 rounded-xl text-sm">
-                ↩ Nueva búsqueda
-              </button>
+              <div className="flex gap-2">
+                <button onClick={descargarZip} className="bg-emerald-600 hover:bg-emerald-500 transition-colors px-4 py-2 rounded-xl text-sm font-semibold flex items-center gap-2">
+                  <FolderDown className="w-4 h-4" /> Descargar ZIP
+                </button>
+                <button onClick={reset} className="bg-slate-700 hover:bg-slate-600 transition-colors px-4 py-2 rounded-xl text-sm">
+                  ↩ Nueva búsqueda
+                </button>
+              </div>
             </div>
 
             {/* Grupos */}
