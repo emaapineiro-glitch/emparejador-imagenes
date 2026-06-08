@@ -216,8 +216,13 @@ function DocCard({ doc, label }: { doc: ProcessedImage; label: string }) {
   return (
     <div className="bg-slate-700/50 rounded-xl p-3">
       <p className="text-xs text-slate-400 mb-2 font-medium">{label}</p>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={doc.preview} alt={doc.name} className="w-full h-36 object-cover rounded-lg mb-2" />
+      {doc.preview
+        ? <img src={doc.preview} alt={doc.name} className="w-full h-36 object-cover rounded-lg mb-2" /> // eslint-disable-line @next/next/no-img-element
+        : <div className="w-full h-36 bg-slate-700 rounded-lg flex flex-col items-center justify-center gap-2 mb-2">
+            <span className="text-4xl">📄</span>
+            <span className="text-xs text-slate-400 truncate px-2">{doc.name}</span>
+          </div>
+      }
       {doc.analisis && (
         <div className="text-xs space-y-0.5">
           {doc.analisis.fechaTexto && <p>📅 <span className="text-slate-300">{doc.analisis.fechaTexto}</span></p>}
@@ -246,15 +251,15 @@ export default function Home() {
 
   const handleDrop = useCallback((e: React.DragEvent, type: 'receta' | 'ticket') => {
     e.preventDefault();
-    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/'));
-    const mapped: ImageFile[] = files.map(f => ({ file: f, preview: URL.createObjectURL(f), name: f.name }));
+    const files = Array.from(e.dataTransfer.files).filter(f => f.type.startsWith('image/') || (type === 'receta' && f.type === 'application/pdf'));
+    const mapped: ImageFile[] = files.map(f => ({ file: f, preview: f.type === 'application/pdf' ? '' : URL.createObjectURL(f), name: f.name }));
     if (type === 'receta') setRecetas(prev => [...prev, ...mapped]);
     else setTickets(prev => [...prev, ...mapped]);
   }, []);
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>, type: 'receta' | 'ticket') => {
-    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith('image/'));
-    const mapped: ImageFile[] = files.map(f => ({ file: f, preview: URL.createObjectURL(f), name: f.name }));
+    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith('image/') || f.type === 'application/pdf');
+    const mapped: ImageFile[] = files.map(f => ({ file: f, preview: f.type === 'application/pdf' ? '' : URL.createObjectURL(f), name: f.name }));
     if (type === 'receta') setRecetas(prev => [...prev, ...mapped]);
     else setTickets(prev => [...prev, ...mapped]);
   };
@@ -367,14 +372,19 @@ export default function Home() {
                     <label className={`flex items-center justify-center gap-2 cursor-pointer ${btn} transition-colors rounded-xl px-4 py-2 text-sm font-medium w-full`}>
                       <Upload className="w-4 h-4" />
                       Seleccionar archivos
-                      <input type="file" multiple accept="image/*" className="hidden" onChange={e => handleFileInput(e, type)} />
+                      <input type="file" multiple accept={type === 'receta' ? 'image/*,application/pdf' : 'image/*'} className="hidden" onChange={e => handleFileInput(e, type)} />
                     </label>
                     {items.length > 0 && (
                       <div className="mt-4 grid grid-cols-3 gap-2">
                         {items.map((img, i) => (
                           <div key={i} className="relative group">
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img src={img.preview} alt={img.name} className="w-full h-20 object-cover rounded-lg" />
+                            {img.preview
+                              ? <><img src={img.preview} alt={img.name} className="w-full h-20 object-cover rounded-lg" /></> // eslint-disable-line @next/next/no-img-element
+                              : <div className="w-full h-20 bg-slate-700 rounded-lg flex flex-col items-center justify-center gap-1">
+                                  <span className="text-2xl">📄</span>
+                                  <span className="text-xs text-slate-400">PDF</span>
+                                </div>
+                            }
                             <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity rounded-lg flex items-end p-1">
                               <span className="text-xs truncate">{img.name}</span>
                             </div>
