@@ -42,6 +42,7 @@ interface Grupo {
   receta: ProcessedImage;
   tickets: TicketMatch[];       // ordenados por score desc
   scorePromedio: number;
+  itemsPendientes: string[];    // medicamentos de la receta no encontrados en ningún ticket
 }
 
 // ── Utilidades de fecha ──────────────────────────────────────────────────────
@@ -75,25 +76,38 @@ function itemSimilarity(a: string, b: string): number {
 }
 
 function contentScore(receta: Analisis, ticket: Analisis): { score: number; razon: string } {
+  // IMPORTANTE: el ticket puede tener solo ALGUNOS medicamentos de la receta
+  // (compra parcial). Por eso medimos cuántos items del TICKET coinciden con
+  // algún item de la receta — no cuántos de la receta están en el ticket.
   let total = 0;
   const razones: string[] = [];
 
   if (receta.items.length > 0 && ticket.items.length > 0) {
-    const matchedItems: string[] = [];
-    let bestSim = 0;
-    for (const ri of receta.items) {
-      for (const ti of ticket.items) {
-        const sim = itemSimilarity(ri, ti);
-        if (sim > 0.4) {
-          bestSim = Math.max(bestSim, sim);
-          if (!matchedItems.includes(ri)) matchedItems.push(ri);
+    const matchedTicketItems: string[] = [];
+    for (const ti of ticket.items) {
+      for (const ri of receta.items) {
+        const sim = itemSimilarity(ti, ri);
+        if (sim > 0.35) {
+          if (!matchedTicketItems.includes(ti)) matchedTicketItems.push(ti);
+          break;
         }
       }
     }
-    if (matchedItems.length > 0) {
-      total += 50 * bestSim;
-      razones.push(`Productos: ${matchedItems.slice(0, 2).join(', ')}`);
+    if (matchedTicketItems.length > 0) {
+      // Ratio: items del ticket que coinciden con la receta / total items del ticket
+      // Así 1/1 = 100% aunque la receta tenga 10 medicamentos
+      const ratio = matchedTicketItems.length / ticket.items.length;
+      total += 45 * ratio;
+      // Bonus si coincide al menos 1 item (compra parcial válida)
+      total += 10;
+      razones.push(`Compra parcial: ${matchedTicketItems.slice(0, 3).join(', ')}`);
     }
+  }
+
+  // Si el ticket no tiene items detectados pero la receta sí, no penalizar fuerte
+  // (puede que el OCR no haya leído bien el ticket)
+  if (receta.items.length > 0 && ticket.items.length === 0) {
+    razones.push('Items del ticket no detectados');
   }
 
   if (receta.paciente && ticket.paciente) {
@@ -107,7 +121,7 @@ function contentScore(receta: Analisis, ticket: Analisis): { score: number; razo
 
   if (receta.descripcion && ticket.descripcion) {
     const sim = itemSimilarity(receta.descripcion, ticket.descripcion);
-    if (sim > 0.3) { total += 15 * sim; razones.push('Contenido relacionado'); }
+    if (sim > 0.3) { total += 10 * sim; razones.push('Contenido relacionado'); }
   }
 
   return { score: Math.min(100, total), razon: razones.length > 0 ? razones.join(' · ') : 'Sin coincidencia de contenido' };
@@ -126,12 +140,14 @@ function calcularScorePar(
   const dt = parseDate(ta.fecha);
   const dias = diffDias(dr, dt);
 
+  // La fecha es el criterio PRINCIPAL (vale hasta 65 pts)
+  // El contenido es secundario porque el ticket puede ser una compra parcial
   let scoreFecha = 0, razonFecha = '';
-  if (dias === 0)       { scoreFecha = 50; razonFecha = 'Misma fecha exacta'; }
-  else if (dias <= 3)   { scoreFecha = 42; razonFecha = `${dias} día(s) de diferencia`; }
-  else if (dias <= 7)   { scoreFecha = 32; razonFecha = `${dias} días de diferencia`; }
-  else if (dias <= 15)  { scoreFecha = 18; razonFecha = `${dias} días de diferencia`; }
-  else if (dias <= 30)  { scoreFecha = 6;  razonFecha = `${dias} días de diferencia`; }
+  if (dias === 0)       { scoreFecha = 65; razonFecha = 'Misma fecha exacta'; }
+  else if (dias <= 3)   { scoreFecha = 55; razonFecha = `${dias} día(s) de diferencia`; }
+  else if (dias <= 7)   { scoreFecha = 40; razonFecha = `${dias} días de diferencia`; }
+  else if (dias <= 15)  { scoreFecha = 22; razonFecha = `${dias} días de diferencia`; }
+  else if (dias <= 30)  { scoreFecha = 8;  razonFecha = `${dias} días de diferencia`; }
   else { scoreFecha = 0; razonFecha = ra.fecha && ta.fecha ? `Fechas muy lejanas (${dias} días)` : 'Fecha no detectada'; }
 
   const { score: sc, razon: razonContenido } = contentScore(ra, ta);
@@ -230,7 +246,15 @@ function emparejar(
     const scorePromedio = ticketsDelGrupo.length
       ? ticketsDelGrupo.reduce((s, t) => s + t.score, 0) / ticketsDelGrupo.length
       : 0;
-    grupos.push({ receta: recetas[ri], tickets: ticketsDelGrupo, scorePromedio });
+
+    // Calcular qué medicamentos de la receta NO aparecen en ningún ticket
+    const itemsReceta = recetas[ri].analisis?.items ?? [];
+    const todosItemsTickets = ticketsDelGrupo.flatMap(tm => tm.ticket.analisis?.items ?? []);
+    const itemsPendientes = itemsReceta.filter(ri2 =>
+      !todosItemsTickets.some(ti => itemSimilarity(ri2, ti) > 0.35)
+    );
+
+    grupos.push({ receta: recetas[ri], tickets: ticketsDelGrupo, scorePromedio, itemsPendientes });
   }
 
   // Ordenar grupos: primero los que tienen tickets, luego por score
@@ -579,6 +603,17 @@ export default function Home() {
                       {grupo.tickets.length} ticket{grupo.tickets.length !== 1 ? 's' : ''}
                     </span>
                   </div>
+
+                  {/* Alerta de medicamentos pendientes */}
+                  {grupo.itemsPendientes.length > 0 && (
+                    <div className="bg-amber-900/30 border border-amber-500/40 rounded-xl px-4 py-2 mb-3 flex items-start gap-2">
+                      <AlertCircle className="w-4 h-4 text-amber-400 mt-0.5 shrink-0" />
+                      <div className="text-xs">
+                        <span className="text-amber-400 font-semibold">Medicamentos sin ticket asignado: </span>
+                        <span className="text-amber-200">{grupo.itemsPendientes.join(', ')}</span>
+                      </div>
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-1 lg:grid-cols-[1fr_2fr] gap-4">
                     {/* Receta */}
